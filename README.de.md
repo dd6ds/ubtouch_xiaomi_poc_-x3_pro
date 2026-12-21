@@ -6,19 +6,33 @@ Inoffizielles Ubuntu-Touch-Image für das Poco X3 Pro (Codename **vayu**), gebau
 
 | Teil | Quelle |
 |---|---|
-| Rootfs | UBports **24.04-2.2 stable** (Ubuntu 24.04.5 LTS), von system-image.ubports.com |
+| Rootfs | UBports **24.04-2.3 stable** (Ubuntu 24.04.5 LTS, 08.12.2026), von system-image.ubports.com |
 | Kernel / boot.img / dtbo.img / Device-Overlay | Community-Port `ubports/porting/community-ports/android11/xiaomi-poco-x3-pro/xiaomi-vayu` (CI-Build 19.10.2026) |
 | Halium | Halium 11 generic arm64 (UBports Jenkins) |
 | vendor.img / vbmeta.img | Droidian vayu Snapshot 18.11.2024 (MIUI-Vendor mit Linux-Fixes) |
 | Recovery | OrangeFox R11.3 stable für vayu (wird nur temporär gestartet, nie installiert) |
 | Telefonie | `ofono-binder-plugin` + QTI-IMS-Erweiterung statt des Port-Standards `ofono-ril-plugin` (nötig für SMS-Empfang, siehe [Fehlerbehebung](#fehlerbehebung)) |
+| Zusätzliche Fixes | WLAN im Standby, Kamera beim ersten Start, Position der Uhrzeit, Telefonbuch im Auto (siehe [Fixes](#fixes-zusätzlich-zum-community-port)) |
+
+### Fixes zusätzlich zum Community-Port
+
+| Problem | Fix in diesem Kit |
+|---|---|
+| SMS senden geht, Empfang nicht | `ofono-binder-plugin` + QTI-IMS-Erweiterung (`/etc/ofono/binder.conf`, `OfonoPlugin: binder`) |
+| WLAN bricht im gesperrten Zustand ab (etwa alle 5 Minuten) | der Kernel trennt bei jedem Einschlafen, wenn kein WoWLAN eingerichtet ist – `wifi-watchdog` schaltet WoWLAN ein (Aufwachen bei Trennung / Magic Packet / GTK-Rekey-Fehler) |
+| WLAN bleibt nach einem Abbruch aus („no secrets“ bei gesperrtem Telefon) | `wifi-watchdog`-Timer (jede Minute) verbindet das gespeicherte WLAN neu, Energiesparen aus (`zz-wifi-powersave-off.conf`), WLAN-Ländercode `DE` (Treiber-Standard ist CN; anderes Land: `WIFI_COUNTRY=xx ./build-2404.sh`) |
+| Kamera zeigt beim ersten Start nach dem Booten kein Bild (nach erneutem Öffnen schon) | der beim Booten gestartete Kamera-Dienst stürzt beim ersten Öffnen ab (CamX `SensorNode::AcquireDevice`) – `camera-provider-kick.service` ersetzt ihn einmal nach dem Booten |
+| Uhrzeit in der oberen Leiste von der Displayrundung abgeschnitten | `DisplayCutoutsCollapsed: "0 0 50 60,496 0 88 91,1030 0 50 60"` hält Ecken und Kamera-Loch frei (wie im 26.04-Kit) |
+| Auto-Infotainment kann das Telefonbuch nicht lesen / keine Anrufernamen | utCarSync: `bluez-obexd` mit Lomiri-PBAP-Backend + `lomiri-obex-call-data` (`build/extras/utcarsync/`, in dpkg eingetragen) |
 
 > ⚠️ Das ist **kein** offizielles UBports-Release, das Gerät ist **nicht** im UBports-Installer.
-> Das Flashen löscht **alle Daten** auf dem Telefon. Nutzung auf eigene Gefahr.
+> Eine Neuinstallation löscht **alle Daten** auf dem Telefon (`./flash.sh --update` behält sie). Nutzung auf eigene Gefahr.
 
 ## Hardware-Unterstützung
 
 Getestet am 28.10.2026 mit diesem Kit (UT 24.04-2.2 stable) auf einem Poco X3 Pro (Firmware-Basis MIUI 12.5.5 EEA).
+Erneut getestet am 18./21.12.2026 mit 24.04-2.3 (`./flash.sh --update`): OS-Build, SMS-Empfang, Kamera beim ersten Start,
+WLAN bleibt im gesperrten Zustand verbunden, Position der Uhrzeit. Der Telefonbuch-Sync im Auto ist mit diesem Image noch nicht erneut getestet.
 
 | Funktion | Status |
 |---|---|
@@ -127,6 +141,8 @@ images/
 screenshots/              Screenshots vom Gerät
 build/
   build-2404.sh           lädt + baut das komplette Kit, ohne root
+  extras/utcarsync/       utCarSync-Pakete (Telefonbuch im Auto), fest im ubuntu.img
+  kernel/                 EXPERIMENTELLER 4.14.221-Kernel-Patch (auf dem Gerät ungetestet, standardmäßig nicht benutzt)
   out/device_vayu_usrmerge.tar.xz
 ```
 
@@ -255,6 +271,8 @@ cd vayu-ubuntu-touch-24.04-flashkit
 Das Skript prüft Prüfsummen und Gerät, flasht alles, startet OrangeFox temporär,
 formatiert `/data` als ext4, kopiert `ubuntu.img` und startet neu.
 `./flash.sh --rootfs-only` formatiert nur `/data` neu und kopiert ein neues `ubuntu.img` (z. B. nach einem Neubau).
+`./flash.sh --update` aktualisiert eine bestehende Installation: flasht `boot`/`dtbo` und ersetzt nur `/data/ubuntu.img` –
+Apps, Einstellungen, Kontakte, Nachrichten und WLAN-Passwörter in `/data/user-data` **bleiben erhalten** (Backup trotzdem vorher).
 
 ### 2b. Manuell
 
@@ -313,9 +331,9 @@ Ablauf:
 3. Halium 11 generic arm64
 4. Droidian-vayu-Image (~2 GB, Prüfsumme geprüft) → `vendor.img`, `vbmeta.img`
 5. OrangeFox R11.3 für vayu (Prüfsumme geprüft) → Recovery-Image
-6. baut `ubuntu.img`, schreibt `flash.sh`, `SHA256SUMS` und diese READMEs
+6. baut die [Fixes](#fixes-zusätzlich-zum-community-port) ein, baut `ubuntu.img`, schreibt `flash.sh`, `SHA256SUMS` und diese READMEs
 
-Danach mit `./flash.sh` (Neuinstallation) oder `./flash.sh --rootfs-only` (nur neues `ubuntu.img`) flashen.
+Danach mit `./flash.sh` (Neuinstallation), `./flash.sh --update` (Daten bleiben) oder `./flash.sh --rootfs-only` (nur neues `ubuntu.img`, löscht Daten) flashen.
 
 ## Fehlerbehebung
 

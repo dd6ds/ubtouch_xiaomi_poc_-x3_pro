@@ -6,19 +6,33 @@ Unofficial Ubuntu Touch image for the Poco X3 Pro (codename **vayu**), built fro
 
 | Part | Source |
 |---|---|
-| Rootfs | UBports **24.04-2.2 stable** (Ubuntu 24.04.5 LTS), from system-image.ubports.com |
+| Rootfs | UBports **24.04-2.3 stable** (Ubuntu 24.04.5 LTS, 2026-12-08), from system-image.ubports.com |
 | Kernel / boot.img / dtbo.img / device overlay | Community port `ubports/porting/community-ports/android11/xiaomi-poco-x3-pro/xiaomi-vayu` (CI build 2026-10-19) |
 | Halium | Halium 11 generic arm64 (UBports Jenkins) |
 | vendor.img / vbmeta.img | Droidian vayu snapshot 2024-11-18 (MIUI vendor with Linux fixes) |
 | Recovery | OrangeFox R11.3 stable for vayu (only booted temporarily, never installed) |
 | Telephony | `ofono-binder-plugin` + QTI IMS extension instead of the port's default `ofono-ril-plugin` (needed to receive SMS, see [Troubleshooting](#troubleshooting)) |
+| Extra fixes | WiFi standby, camera first start, clock position, car phone book (see [Fixes](#fixes-on-top-of-the-community-port)) |
+
+### Fixes on top of the community port
+
+| Problem | Fix in this kit |
+|---|---|
+| SMS can be sent but are not received | `ofono-binder-plugin` + QTI IMS extension (`/etc/ofono/binder.conf`, `OfonoPlugin: binder`) |
+| WiFi drops while the phone is locked (about every 5 minutes) | the kernel disconnects on every suspend when no WoWLAN is configured – `wifi-watchdog` enables WoWLAN (wake on disconnect / magic packet / GTK rekey failure) |
+| WiFi stays off after a drop ("no secrets" while locked) | `wifi-watchdog` timer (every minute) re-activates the saved WiFi, power save off (`zz-wifi-powersave-off.conf`), WiFi country `DE` (driver default is CN; `WIFI_COUNTRY=xx ./build-2404.sh` for another country) |
+| Camera shows no picture on the first start after boot (works after reopening the app) | the camera provider started during boot crashes on the first open (CamX `SensorNode::AcquireDevice`) – `camera-provider-kick.service` replaces it once after boot |
+| Clock in the top panel cut off by the rounded corner | `DisplayCutoutsCollapsed: "0 0 50 60,496 0 88 91,1030 0 50 60"` keeps the corners and the punch-hole camera free (same as the 26.04 kit) |
+| Car infotainment cannot read the phone book / show caller names | utCarSync: `bluez-obexd` with Lomiri PBAP backend + `lomiri-obex-call-data` (`build/extras/utcarsync/`, registered in dpkg) |
 
 > ⚠️ This is **not** an official UBports release and the device is **not** in the UBports installer.
-> Flashing wipes **all data** on the phone. Use at your own risk.
+> A new install wipes **all data** on the phone (`./flash.sh --update` keeps it). Use at your own risk.
 
 ## Hardware support
 
 Tested on 2026-10-28 with this kit (UT 24.04-2.2 stable) on a Poco X3 Pro (MIUI 12.5.5 EEA firmware base).
+Re-tested 2026-12-18/21 with 24.04-2.3 (`./flash.sh --update`): OS build, SMS receive, camera on first start,
+WiFi staying connected while locked, clock position. Car phone book sync is not re-tested with this image yet.
 
 | Function | Status |
 |---|---|
@@ -127,6 +141,8 @@ images/
 screenshots/              screenshots taken on the device
 build/
   build-2404.sh           downloads + builds the complete kit, no root needed
+  extras/utcarsync/       utCarSync debs (car phone book), baked into ubuntu.img
+  kernel/                 EXPERIMENTAL 4.14.221 kernel patch (untested on the device, not used by default)
   out/device_vayu_usrmerge.tar.xz
 ```
 
@@ -255,6 +271,8 @@ cd vayu-ubuntu-touch-24.04-flashkit
 The script verifies checksums and the device, flashes everything, temporarily boots OrangeFox,
 formats `/data` as ext4, copies `ubuntu.img` and reboots.
 `./flash.sh --rootfs-only` only re-formats `/data` and copies a new `ubuntu.img` (e.g. after a rebuild).
+`./flash.sh --update` updates an existing installation: flashes `boot`/`dtbo` and replaces only `/data/ubuntu.img` –
+apps, settings, contacts, messages and WiFi passwords in `/data/user-data` are **kept** (backup first anyway).
 
 ### 2b. Manual
 
@@ -313,9 +331,9 @@ What it does:
 3. Halium 11 generic arm64
 4. Droidian vayu image (~2 GB, checksum verified) → `vendor.img`, `vbmeta.img`
 5. OrangeFox R11.3 for vayu (checksum verified) → recovery image
-6. builds `ubuntu.img`, writes `flash.sh`, `SHA256SUMS` and these READMEs
+6. adds the [fixes](#fixes-on-top-of-the-community-port), builds `ubuntu.img`, writes `flash.sh`, `SHA256SUMS` and these READMEs
 
-Then flash with `./flash.sh` (new install) or `./flash.sh --rootfs-only` (only a new `ubuntu.img`).
+Then flash with `./flash.sh` (new install), `./flash.sh --update` (keep data) or `./flash.sh --rootfs-only` (only a new `ubuntu.img`, wipes data).
 
 ## Troubleshooting
 

@@ -3,7 +3,9 @@
 # Start with the phone in FASTBOOT mode (power off, then hold Vol- + Power).
 #   ./flash.sh               full install (boot, dtbo, vbmeta, vendor, userdata)
 #   ./flash.sh --rootfs-only only re-format /data and copy ubuntu.img
-# WARNING: wipes all data on the phone.
+#   ./flash.sh --update      update an existing install: flash boot/dtbo and replace
+#                            ubuntu.img, KEEPING apps, settings and personal data
+# WARNING: full install and --rootfs-only wipe all data on the phone.
 set -e
 cd "$(dirname "$0")/images"
 MODE=${1:-full}
@@ -20,7 +22,11 @@ wait_fastboot
 [ "$(fastboot getvar product 2>&1 | awk '/product:/{print $2}')" = vayu ] || { echo "not a vayu device"; exit 1; }
 [ "$(fastboot getvar unlocked 2>&1 | awk '/unlocked:/{print $2}')" = yes ] || { echo "bootloader is locked"; exit 1; }
 
-if [ "$MODE" != "--rootfs-only" ]; then
+if [ "$MODE" = "--update" ]; then
+  step "Flashing boot, dtbo (bootloader fastboot)"
+  fastboot flash boot boot.img
+  fastboot flash dtbo dtbo.img
+elif [ "$MODE" != "--rootfs-only" ]; then
   step "Flashing boot, dtbo, vbmeta (bootloader fastboot)"
   fastboot flash boot boot.img
   fastboot flash dtbo dtbo.img
@@ -41,10 +47,16 @@ step "Temporarily booting OrangeFox recovery (not installed)"
 fastboot boot orangefox-R11.3-vayu-recovery.img
 wait_recovery; sleep 5
 
-step "Formatting /data as ext4"
 adb shell 'umount /data 2>/dev/null; umount /sdcard 2>/dev/null; true'
-adb shell 'mke2fs -F -t ext4 /dev/block/by-name/userdata >/dev/null 2>&1 && echo ok'
-adb shell 'mount -t ext4 /dev/block/by-name/userdata /data && df -h /data'
+if [ "$MODE" = "--update" ]; then
+  step "Keeping /data, replacing ubuntu.img only"
+  adb shell 'mount -t ext4 /dev/block/by-name/userdata /data && test -f /data/ubuntu.img && rm -f /data/ubuntu.img && df -h /data' \
+    || { echo "no existing Ubuntu Touch install on /data - use ./flash.sh for a full install"; exit 1; }
+else
+  step "Formatting /data as ext4"
+  adb shell 'mke2fs -F -t ext4 /dev/block/by-name/userdata >/dev/null 2>&1 && echo ok'
+  adb shell 'mount -t ext4 /dev/block/by-name/userdata /data && df -h /data'
+fi
 
 step "Copying ubuntu.img to /data (about 1 minute)"
 adb push ubuntu.img /data/ubuntu.img

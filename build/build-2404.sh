@@ -23,6 +23,7 @@ DROID_ZIP=droidian-UNOFFICIAL-phosh-phone-xiaomi_vayu-api30-arm64_20241118.zip
 OFOX_URL=https://dl.orangefox.download/67f28343724ba9ed7374ce35   # OrangeFox R11.3 stable vayu
 OFOX_SHA=5de5d482b02ced8a9416068314ac45aab94ea01c8a2e50589b2bc11b24dd72be  # its recovery.img
 KIT=vayu-ubuntu-touch-24.04-flashkit
+WIFI_COUNTRY=${WIFI_COUNTRY:-DE}   # WLAN regulatory domain (driver default is CN)
 OUT=out-2404
 
 for t in curl wget python3 unzip fakeroot mke2fs xz sha256sum; do
@@ -34,8 +35,11 @@ step() { echo; echo "==> $*"; }
 rm -rf stage $OUT $KIT; mkdir -p $OUT dl out
 
 # ---------------------------------------------------------------- downloads
+# Kernel 4.14.221-perf+: run kernel/build-kernel.sh first, it puts its device tarball into out/.
+# Without it the original port CI build (kernel 4.14.190-halium) is downloaded from GitLab.
 if [ ! -f out/device_vayu_usrmerge.tar.xz ]; then
-  step "vayu port: latest CI build (kernel, boot.img, dtbo.img, device overlay)"
+  step "vayu port: latest CI build (kernel 4.14.190-halium, boot.img, dtbo.img, device overlay)"
+  echo "note: for kernel 4.14.221-perf+ run kernel/build-kernel.sh before this script"
   # (the /jobs API needs a login, /pipelines does not)
   JOB=$(curl -s "$API/pipelines?ref=master&status=success&per_page=20" | python3 -c "
 import json,sys,urllib.request
@@ -49,6 +53,9 @@ sys.exit('no vayu CI build with artifacts found (expired?) - put out/device_vayu
   curl -fsSL -o dl/build-artifact.zip "$API/jobs/$JOB/artifacts"
   unzip -o -q dl/build-artifact.zip 'out/*'
 fi
+
+KREL=$(xzcat out/device_vayu_usrmerge.tar.xz | tar -tf - | sed -n 's|^system/usr/lib/modules/\([^/]*\)/$|\1|p' | head -1)
+echo "kernel in device overlay: ${KREL:-unknown}"
 
 step "Ubuntu Touch rootfs ($CH)"
 ROOTFS=$(curl -fs $SI/$CH/$REF/index.json | python3 -c "
@@ -64,19 +71,34 @@ step "Droidian vayu image (for vendor.img + vbmeta.img, ~2 GB)"
 [ -f dl/$DROID_ZIP ] || wget -q --show-progress $DROID_REL/$DROID_ZIP -O dl/$DROID_ZIP
 wget -q $DROID_REL/SHA256SUMS -O dl/droidian.SHA256SUMS
 (cd dl && tr -d '\r' < droidian.SHA256SUMS | grep -F "20241118.zip" | head -1 | sed 's/ .*//' | sed "s|\$|  $DROID_ZIP|" | sha256sum -c -)
-unzip -o -q -j dl/$DROID_ZIP data/vendor.img data/vbmeta.img -d dl/droidian
+[ -f dl/droidian/vendor.img ] && [ -f dl/droidian/vbmeta.img ] || unzip -o -q -j dl/$DROID_ZIP data/vendor.img data/vbmeta.img -d dl/droidian
 
 step "OrangeFox recovery R11.3 (vayu)"
 [ -f dl/OrangeFox-R11.3-Stable-vayu.zip ] || curl -fL -o dl/OrangeFox-R11.3-Stable-vayu.zip $OFOX_URL
-unzip -o -q -j dl/OrangeFox-R11.3-Stable-vayu.zip recovery.img -d dl/orangefox
+[ -f dl/orangefox/recovery.img ] || unzip -o -q -j dl/OrangeFox-R11.3-Stable-vayu.zip recovery.img -d dl/orangefox
 echo "$OFOX_SHA  dl/orangefox/recovery.img" | sha256sum -c -
 
 # ---------------------------------------------------------------- build ubuntu.img
 step "Building ubuntu.img"
-rm -rf ver; mkdir -p ver/system/etc/system-image/config.d
-printf "[service]\nbase: system-image.ubports.com\nhttp_port: 80\nhttps_port: 443\nchannel: %s\ndevice: vayu\n" $CH > ver/system/etc/system-image/channel.ini
-ln -s ../client.ini ver/system/etc/system-image/config.d/00_default.ini
-ln -s ../channel.ini ver/system/etc/system-image/config.d/01_channel.ini
+# OS build info (Settings -> About -> OS build "24.04-2.x"): take the version tarball of the
+# reference device from the same channel (build_number + version_detail with tag=24.04-2.x)
+# and switch it to vayu. Without it the system only shows "Ubuntu Touch 24.04".
+VERSION_TAR=$(curl -fs $SI/$CH/$REF/index.json | python3 -c "
+import json,sys; d=json.load(sys.stdin); f=[i for i in d['images'] if i['type']=='full'][-1]
+print([x['path'] for x in f['files'] if '/version-' in x['path']][0])")
+rm -rf ver; mkdir -p ver
+curl -fsSL $SI$VERSION_TAR | xzcat | tar -xf - -C ver
+DEVICE_BUILD=$(cat out/device_vayu_usrmerge.tar.build 2>/dev/null | tr -d '[:space:]')
+python3 - ver/system/etc/system-image/channel.ini vayu "${DEVICE_BUILD:-vayu}" <<'PYEOF'
+import re, sys
+p, dev, devbuild = sys.argv[1:]
+s = open(p).read()
+s = re.sub(r"(?m)^device: .*$", "device: " + dev, s)
+s = re.sub(r"device=[^,\n]*", "device=" + devbuild, s)
+open(p, "w").write(s)
+PYEOF
+grep -E "^(channel|device|build_number|version_detail):" ver/system/etc/system-image/channel.ini
+grep -q "tag=" ver/system/etc/system-image/channel.ini
 tar cJf dl/version.tar.xz -C ver --owner=root --group=root system; rm -rf ver
 # Telephony fix: use ofono-binder-plugin + QTI IMS extension instead of ofono-ril-plugin.
 # With the ril plugin, SMS that the network delivers over IMS never reach ofono
@@ -103,6 +125,156 @@ slot = 0
 path = /ril_1
 slot = 1
 BINDER_CONF_EOF
+# WLAN fixes (2026-11): the qcacld driver drops the link in bursts and NetworkManager then
+# asks for the WiFi password - which nobody can answer while the phone is locked, so WiFi
+# stays off until the user reconnects by hand.
+#  - power save off (default-wifi-powersave-on.conf sets 3; zz- sorts after it and wins)
+#  - wifi-watchdog: every minute, re-activate a saved WiFi when NM gave up, and keep the
+#    regulatory domain at $WIFI_COUNTRY (the driver falls back to CN)
+#  - WoWLAN (2026-12): without a WoWLAN config the kernel (cfg80211) disconnects WiFi on
+#    every suspend, i.e. roughly every 5 minutes while locked. The watchdog enables
+#    WoWLAN (disconnect, magic packet, GTK rekey failure - not "any", to save battery).
+mkdir -p dl/fixes
+printf '[connection]\nwifi.powersave = 2\n' > dl/fixes/zz-wifi-powersave-off.conf
+cat > dl/fixes/wifi-watchdog <<'WATCHDOG_EOF'
+#!/bin/sh
+# wifi-watchdog: re-activate a saved WiFi when NetworkManager has given up
+# (e.g. "no secrets" while the phone is locked), keep the WiFi country code and
+# keep WoWLAN enabled so the link survives suspend.
+IF=wlan0
+COUNTRY=__WIFI_COUNTRY__
+if [ -n "$COUNTRY" ] && ! iw reg get 2>/dev/null | grep -q "country $COUNTRY:"; then
+  iw reg set "$COUNTRY" 2>/dev/null || true
+fi
+for P in /sys/class/ieee80211/*; do                       # WoWLAN: stay connected in suspend
+  [ -e "$P" ] || continue; P=${P##*/}
+  if iw phy "$P" wowlan show 2>/dev/null | grep -q 'WoWLAN is disabled'; then
+    iw phy "$P" wowlan enable disconnect magic-packet gtk-rekey-failure 2>/dev/null &&
+      logger -t wifi-watchdog "enabled WoWLAN on $P"
+  fi
+done
+[ "$(nmcli -t radio wifi)" = enabled ] || exit 0          # WiFi off / flight mode
+STATE=$(nmcli -t -f DEVICE,STATE device | awk -F: -v i="$IF" '$1==i{print $2}')
+[ "$STATE" = disconnected ] || exit 0                      # connected or busy -> leave it
+VISIBLE=$(nmcli -t -f SSID device wifi list ifname "$IF" --rescan auto 2>/dev/null)
+nmcli -t -f NAME,TYPE,AUTOCONNECT connection show | while IFS=: read -r NAME TYPE AC; do
+  [ "$TYPE" = 802-11-wireless ] && [ "$AC" = yes ] || continue
+  [ "$(nmcli -g 802-11-wireless.mode connection show "$NAME")" = ap ] && continue
+  SSID=$(nmcli -g 802-11-wireless.ssid connection show "$NAME")
+  printf '%s\n' "$VISIBLE" | grep -qxF "$SSID" || continue
+  logger -t wifi-watchdog "$IF disconnected, re-activating '$NAME'"
+  nmcli --wait 45 connection up "$NAME" ifname "$IF" >/dev/null 2>&1 && exit 0
+done
+WATCHDOG_EOF
+sed -i "s/__WIFI_COUNTRY__/$WIFI_COUNTRY/" dl/fixes/wifi-watchdog
+cat > dl/fixes/wifi-watchdog.service <<'UNIT_EOF'
+[Unit]
+Description=Reconnect a saved WiFi when NetworkManager gave up
+After=NetworkManager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/wifi-watchdog
+UNIT_EOF
+cat > dl/fixes/wifi-watchdog.timer <<'UNIT_EOF'
+[Unit]
+Description=Check WiFi every minute
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=1min
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target
+UNIT_EOF
+# Bluetooth contact sync to cars (utCarSync, github.com/dd6ds/utCarSync, UBports MR
+# lomiri-obex-call-data!3): bluez-obexd with the Lomiri PBAP phonebook backend plus the
+# lomiri-obex-call-data D-Bus service, so car head units can load contacts and call history.
+UTCARSYNC_DEBS=$(ls "$HERE"/extras/utcarsync/*.deb 2>/dev/null | tr '\n' ' ')
+[ -n "$UTCARSYNC_DEBS" ] || echo "note: no extras/utcarsync/*.deb next to the script - building without Bluetooth contact sync"
+#  - camera-provider-kick: the camera provider started at boot crashes on the first
+#    camera open (no picture until the app is reopened); replace it once after boot.
+cat > dl/fixes/camera-provider-kick <<'CAMKICK_EOF'
+#!/bin/sh
+# Xiaomi Poco X3 Pro (vayu) / Ubuntu Touch:
+# The vendor camera provider started during boot aborts in CamX
+# SensorNode::AcquireDevice (CSLAcquireDeviceHW) on the first camera open ->
+# the first app start shows no picture; the provider instance Android starts
+# after that crash works. So replace the boot instance once, after boot.
+# Note: "setprop ctl.restart" does not work here - init cannot create the
+# process cgroup (read-only fs), so its SIGKILL to the process group misses.
+# Kill the process directly instead; Android init restarts it.
+SVC=vendor.camera-provider-2-4
+PAT='/vendor/bin/hw/android.hardware.camera.provider@2.4-service'
+i=0
+while [ "$(getprop sys.boot_completed)" != "1" ] && [ $i -lt 120 ]; do
+  sleep 2; i=$((i+1))
+done
+sleep 10
+OLD=$(pgrep -f "$PAT" | tr '\n' ' ')
+if [ -z "$OLD" ]; then
+  logger -t camera-provider-kick "camera provider not running, nothing to do"
+  exit 0
+fi
+pkill -9 -f "$PAT"
+i=0
+while [ $i -lt 15 ]; do
+  sleep 1; i=$((i+1))
+  NEW=$(pgrep -f "$PAT" | tr '\n' ' ')
+  [ -n "$NEW" ] && [ "$NEW" != "$OLD" ] && break
+done
+logger -t camera-provider-kick "restarted camera provider (old pid: $OLD new pid: ${NEW:-none}, init state: $(getprop init.svc.$SVC))"
+CAMKICK_EOF
+cat > dl/fixes/camera-provider-kick.service <<'UNIT_EOF'
+[Unit]
+Description=Restart the Android camera provider once after boot (vayu first-open fix)
+After=lxc-android-config.service
+Requires=lxc-android-config.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/camera-provider-kick
+RemainAfterExit=yes
+
+[Install]
+WantedBy=graphical.target
+UNIT_EOF
+cat > dl/fixes/deb-register.py <<'PYEOF'
+# register .deb packages that were unpacked into the rootfs in its dpkg database
+import os, re, subprocess, sys
+root = sys.argv[1]
+status_p = os.path.join(root, "var/lib/dpkg/status")
+blocks = open(status_p).read().strip("\n").split("\n\n")
+for deb in sys.argv[2:]:
+    ctrl = subprocess.run(["dpkg-deb", "-f", deb], capture_output=True, text=True, check=True).stdout.rstrip("\n")
+    pkg = re.search(r"(?m)^Package: (\S+)", ctrl).group(1)
+    arch = re.search(r"(?m)^Architecture: (\S+)", ctrl).group(1)
+    lines = ctrl.split("\n")
+    lines.insert(1, "Status: install ok installed")
+    blocks = [b for b in blocks if not re.search(r"(?m)^Package: %s$" % re.escape(pkg), b)
+              or not re.search(r"(?m)^Architecture: (%s|all)$" % re.escape(arch), b)]
+    blocks.append("\n".join(lines))
+    info = os.path.join(root, "var/lib/dpkg/info")
+    names = subprocess.run(["dpkg-deb", "-c", deb], capture_output=True, text=True, check=True).stdout
+    paths = []
+    for l in names.splitlines():
+        f = l.split(None, 5)[5].split(" -> ")[0]
+        f = "/" + f.lstrip("./").rstrip("/")
+        if f != "/": paths.append(f)
+    base = pkg + (":" + arch if os.path.exists(os.path.join(info, pkg + ":" + arch + ".list")) else "")
+    open(os.path.join(info, base + ".list"), "w").write("/.\n" + "\n".join(paths) + "\n")
+    tmp = os.path.join(root, "tmp", "deb-ctrl-" + pkg)
+    os.makedirs(tmp, exist_ok=True)
+    subprocess.run(["dpkg-deb", "-e", deb, tmp], check=True)
+    for f in os.listdir(tmp):
+        if f in ("control", "conffiles"): continue
+        os.replace(os.path.join(tmp, f), os.path.join(info, base + "." + f))
+    os.system("rm -rf '%s'" % tmp)
+    print("registered", pkg)
+blocks.sort(key=lambda b: re.search(r"(?m)^Package: (\S+)", b).group(1))
+open(status_p, "w").write("\n\n".join(blocks) + "\n")
+PYEOF
 LIST="dl/$(basename $ROOTFS) dl/halium_halium_arm64.tar.xz out/device_vayu_usrmerge.tar.xz dl/version.tar.xz"
 fakeroot -- bash -ec '
 umask 022
@@ -125,6 +297,27 @@ install -m 644 ../dl/vayu-binder.conf system/etc/ofono/binder.conf
 grep -q "^  OfonoPlugin:" system/etc/deviceinfo/devices/vayu.yaml || \
   sed -i "/^vayu:/a\\  OfonoPlugin: binder" system/etc/deviceinfo/devices/vayu.yaml
 grep -q "^  OfonoPlugin: binder" system/etc/deviceinfo/devices/vayu.yaml
+# display cutouts (same as the 26.04 kit, tested there 2026-12-12): keep the collapsed top
+# panel clear of the rounded corners (radius 106 px) and the punch-hole camera
+# (x 504..576, 91 px high) so the clock on the right is fully visible; Lomiri then
+# uses its WithCutouts panel. Panel pixels "x y w h".
+grep -q "DisplayCutoutsCollapsed" system/etc/deviceinfo/devices/vayu.yaml || \
+  printf "  DisplayCutoutsCollapsed: \"0 0 50 60,496 0 88 91,1030 0 50 60\"\n" >> system/etc/deviceinfo/devices/vayu.yaml
+# WLAN fixes
+install -m 644 ../dl/fixes/zz-wifi-powersave-off.conf system/etc/NetworkManager/conf.d/
+mkdir -p system/usr/local/bin system/etc/systemd/system/timers.target.wants
+install -m 755 ../dl/fixes/wifi-watchdog system/usr/local/bin/wifi-watchdog
+install -m 644 ../dl/fixes/wifi-watchdog.service ../dl/fixes/wifi-watchdog.timer system/etc/systemd/system/
+ln -sf /etc/systemd/system/wifi-watchdog.timer system/etc/systemd/system/timers.target.wants/wifi-watchdog.timer
+install -m 755 ../dl/fixes/camera-provider-kick system/usr/local/bin/camera-provider-kick
+install -m 644 ../dl/fixes/camera-provider-kick.service system/etc/systemd/system/
+mkdir -p system/etc/systemd/system/graphical.target.wants
+ln -sf /etc/systemd/system/camera-provider-kick.service system/etc/systemd/system/graphical.target.wants/camera-provider-kick.service
+# Bluetooth contact sync (utCarSync)
+for deb in '"$UTCARSYNC_DEBS"'; do
+  echo "unpack $(basename $deb)"; dpkg-deb -x "$deb" system/
+done
+[ -z "'"$UTCARSYNC_DEBS"'" ] || python3 ../dl/fixes/deb-register.py system '"$UTCARSYNC_DEBS"'
 chmod 0755 system
 if [ -e system/var/lib/lxc/android/system.img ]; then mv system/var/lib/lxc/android/system.img system/var/lib/lxc/android/android-rootfs.img; fi
 cp partitions/* ../'"$OUT"'/ 2>/dev/null || true
@@ -140,10 +333,16 @@ e2fsck -fn $OUT/ubuntu.img >/dev/null
 step "Assembling $KIT/"
 mkdir -p $KIT/images $KIT/build/out
 mv $OUT/ubuntu.img $OUT/boot.img $OUT/dtbo.img $KIT/images/
-cp dl/droidian/vendor.img dl/droidian/vbmeta.img $KIT/images/
+cp -l dl/droidian/vendor.img dl/droidian/vbmeta.img $KIT/images/ 2>/dev/null || cp dl/droidian/vendor.img dl/droidian/vbmeta.img $KIT/images/
 cp dl/orangefox/recovery.img $KIT/images/orangefox-R11.3-vayu-recovery.img
 cp "$HERE/$(basename "$0")" $KIT/build/
 cp out/device_vayu_usrmerge.tar.xz $KIT/build/out/
+[ -f out/device_vayu_usrmerge.tar.build ] && cp out/device_vayu_usrmerge.tar.build $KIT/build/out/
+if [ -d "$HERE/extras" ]; then cp -r "$HERE/extras" $KIT/build/; fi
+if [ -d "$HERE/kernel" ]; then
+  mkdir -p $KIT/build/kernel
+  cp "$HERE"/kernel/build-kernel.sh "$HERE"/kernel/*.patch.xz $KIT/build/kernel/
+fi
 # screenshots referenced by the READMEs (taken on the device, not downloadable)
 for d in "$HERE/screenshots" "$HERE/../screenshots"; do
   [ -d "$d" ] && { mkdir -p $KIT/screenshots; cp "$d"/*.png $KIT/screenshots/; break; }
@@ -158,19 +357,33 @@ Unofficial Ubuntu Touch image for the Poco X3 Pro (codename **vayu**), built fro
 
 | Part | Source |
 |---|---|
-| Rootfs | UBports **24.04-2.2 stable** (Ubuntu 24.04.5 LTS), from system-image.ubports.com |
+| Rootfs | UBports **24.04-2.3 stable** (Ubuntu 24.04.5 LTS, 2026-12-08), from system-image.ubports.com |
 | Kernel / boot.img / dtbo.img / device overlay | Community port `ubports/porting/community-ports/android11/xiaomi-poco-x3-pro/xiaomi-vayu` (CI build 2026-10-19) |
 | Halium | Halium 11 generic arm64 (UBports Jenkins) |
 | vendor.img / vbmeta.img | Droidian vayu snapshot 2024-11-18 (MIUI vendor with Linux fixes) |
 | Recovery | OrangeFox R11.3 stable for vayu (only booted temporarily, never installed) |
 | Telephony | `ofono-binder-plugin` + QTI IMS extension instead of the port's default `ofono-ril-plugin` (needed to receive SMS, see [Troubleshooting](#troubleshooting)) |
+| Extra fixes | WiFi standby, camera first start, clock position, car phone book (see [Fixes](#fixes-on-top-of-the-community-port)) |
+
+### Fixes on top of the community port
+
+| Problem | Fix in this kit |
+|---|---|
+| SMS can be sent but are not received | `ofono-binder-plugin` + QTI IMS extension (`/etc/ofono/binder.conf`, `OfonoPlugin: binder`) |
+| WiFi drops while the phone is locked (about every 5 minutes) | the kernel disconnects on every suspend when no WoWLAN is configured – `wifi-watchdog` enables WoWLAN (wake on disconnect / magic packet / GTK rekey failure) |
+| WiFi stays off after a drop ("no secrets" while locked) | `wifi-watchdog` timer (every minute) re-activates the saved WiFi, power save off (`zz-wifi-powersave-off.conf`), WiFi country `DE` (driver default is CN; `WIFI_COUNTRY=xx ./build-2404.sh` for another country) |
+| Camera shows no picture on the first start after boot (works after reopening the app) | the camera provider started during boot crashes on the first open (CamX `SensorNode::AcquireDevice`) – `camera-provider-kick.service` replaces it once after boot |
+| Clock in the top panel cut off by the rounded corner | `DisplayCutoutsCollapsed: "0 0 50 60,496 0 88 91,1030 0 50 60"` keeps the corners and the punch-hole camera free (same as the 26.04 kit) |
+| Car infotainment cannot read the phone book / show caller names | utCarSync: `bluez-obexd` with Lomiri PBAP backend + `lomiri-obex-call-data` (`build/extras/utcarsync/`, registered in dpkg) |
 
 > ⚠️ This is **not** an official UBports release and the device is **not** in the UBports installer.
-> Flashing wipes **all data** on the phone. Use at your own risk.
+> A new install wipes **all data** on the phone (`./flash.sh --update` keeps it). Use at your own risk.
 
 ## Hardware support
 
 Tested on 2026-10-28 with this kit (UT 24.04-2.2 stable) on a Poco X3 Pro (MIUI 12.5.5 EEA firmware base).
+Re-tested 2026-12-18/21 with 24.04-2.3 (`./flash.sh --update`): OS build, SMS receive, camera on first start,
+WiFi staying connected while locked, clock position. Car phone book sync is not re-tested with this image yet.
 
 | Function | Status |
 |---|---|
@@ -279,6 +492,8 @@ images/
 screenshots/              screenshots taken on the device
 build/
   build-2404.sh           downloads + builds the complete kit, no root needed
+  extras/utcarsync/       utCarSync debs (car phone book), baked into ubuntu.img
+  kernel/                 EXPERIMENTAL 4.14.221 kernel patch (untested on the device, not used by default)
   out/device_vayu_usrmerge.tar.xz
 ```
 
@@ -407,6 +622,8 @@ cd vayu-ubuntu-touch-24.04-flashkit
 The script verifies checksums and the device, flashes everything, temporarily boots OrangeFox,
 formats `/data` as ext4, copies `ubuntu.img` and reboots.
 `./flash.sh --rootfs-only` only re-formats `/data` and copies a new `ubuntu.img` (e.g. after a rebuild).
+`./flash.sh --update` updates an existing installation: flashes `boot`/`dtbo` and replaces only `/data/ubuntu.img` –
+apps, settings, contacts, messages and WiFi passwords in `/data/user-data` are **kept** (backup first anyway).
 
 ### 2b. Manual
 
@@ -465,9 +682,9 @@ What it does:
 3. Halium 11 generic arm64
 4. Droidian vayu image (~2 GB, checksum verified) → `vendor.img`, `vbmeta.img`
 5. OrangeFox R11.3 for vayu (checksum verified) → recovery image
-6. builds `ubuntu.img`, writes `flash.sh`, `SHA256SUMS` and these READMEs
+6. adds the [fixes](#fixes-on-top-of-the-community-port), builds `ubuntu.img`, writes `flash.sh`, `SHA256SUMS` and these READMEs
 
-Then flash with `./flash.sh` (new install) or `./flash.sh --rootfs-only` (only a new `ubuntu.img`).
+Then flash with `./flash.sh` (new install), `./flash.sh --update` (keep data) or `./flash.sh --rootfs-only` (only a new `ubuntu.img`, wipes data).
 
 ## Troubleshooting
 
@@ -518,19 +735,33 @@ Inoffizielles Ubuntu-Touch-Image für das Poco X3 Pro (Codename **vayu**), gebau
 
 | Teil | Quelle |
 |---|---|
-| Rootfs | UBports **24.04-2.2 stable** (Ubuntu 24.04.5 LTS), von system-image.ubports.com |
+| Rootfs | UBports **24.04-2.3 stable** (Ubuntu 24.04.5 LTS, 08.12.2026), von system-image.ubports.com |
 | Kernel / boot.img / dtbo.img / Device-Overlay | Community-Port `ubports/porting/community-ports/android11/xiaomi-poco-x3-pro/xiaomi-vayu` (CI-Build 19.10.2026) |
 | Halium | Halium 11 generic arm64 (UBports Jenkins) |
 | vendor.img / vbmeta.img | Droidian vayu Snapshot 18.11.2024 (MIUI-Vendor mit Linux-Fixes) |
 | Recovery | OrangeFox R11.3 stable für vayu (wird nur temporär gestartet, nie installiert) |
 | Telefonie | `ofono-binder-plugin` + QTI-IMS-Erweiterung statt des Port-Standards `ofono-ril-plugin` (nötig für SMS-Empfang, siehe [Fehlerbehebung](#fehlerbehebung)) |
+| Zusätzliche Fixes | WLAN im Standby, Kamera beim ersten Start, Position der Uhrzeit, Telefonbuch im Auto (siehe [Fixes](#fixes-zusätzlich-zum-community-port)) |
+
+### Fixes zusätzlich zum Community-Port
+
+| Problem | Fix in diesem Kit |
+|---|---|
+| SMS senden geht, Empfang nicht | `ofono-binder-plugin` + QTI-IMS-Erweiterung (`/etc/ofono/binder.conf`, `OfonoPlugin: binder`) |
+| WLAN bricht im gesperrten Zustand ab (etwa alle 5 Minuten) | der Kernel trennt bei jedem Einschlafen, wenn kein WoWLAN eingerichtet ist – `wifi-watchdog` schaltet WoWLAN ein (Aufwachen bei Trennung / Magic Packet / GTK-Rekey-Fehler) |
+| WLAN bleibt nach einem Abbruch aus („no secrets“ bei gesperrtem Telefon) | `wifi-watchdog`-Timer (jede Minute) verbindet das gespeicherte WLAN neu, Energiesparen aus (`zz-wifi-powersave-off.conf`), WLAN-Ländercode `DE` (Treiber-Standard ist CN; anderes Land: `WIFI_COUNTRY=xx ./build-2404.sh`) |
+| Kamera zeigt beim ersten Start nach dem Booten kein Bild (nach erneutem Öffnen schon) | der beim Booten gestartete Kamera-Dienst stürzt beim ersten Öffnen ab (CamX `SensorNode::AcquireDevice`) – `camera-provider-kick.service` ersetzt ihn einmal nach dem Booten |
+| Uhrzeit in der oberen Leiste von der Displayrundung abgeschnitten | `DisplayCutoutsCollapsed: "0 0 50 60,496 0 88 91,1030 0 50 60"` hält Ecken und Kamera-Loch frei (wie im 26.04-Kit) |
+| Auto-Infotainment kann das Telefonbuch nicht lesen / keine Anrufernamen | utCarSync: `bluez-obexd` mit Lomiri-PBAP-Backend + `lomiri-obex-call-data` (`build/extras/utcarsync/`, in dpkg eingetragen) |
 
 > ⚠️ Das ist **kein** offizielles UBports-Release, das Gerät ist **nicht** im UBports-Installer.
-> Das Flashen löscht **alle Daten** auf dem Telefon. Nutzung auf eigene Gefahr.
+> Eine Neuinstallation löscht **alle Daten** auf dem Telefon (`./flash.sh --update` behält sie). Nutzung auf eigene Gefahr.
 
 ## Hardware-Unterstützung
 
 Getestet am 28.10.2026 mit diesem Kit (UT 24.04-2.2 stable) auf einem Poco X3 Pro (Firmware-Basis MIUI 12.5.5 EEA).
+Erneut getestet am 18./21.12.2026 mit 24.04-2.3 (`./flash.sh --update`): OS-Build, SMS-Empfang, Kamera beim ersten Start,
+WLAN bleibt im gesperrten Zustand verbunden, Position der Uhrzeit. Der Telefonbuch-Sync im Auto ist mit diesem Image noch nicht erneut getestet.
 
 | Funktion | Status |
 |---|---|
@@ -639,6 +870,8 @@ images/
 screenshots/              Screenshots vom Gerät
 build/
   build-2404.sh           lädt + baut das komplette Kit, ohne root
+  extras/utcarsync/       utCarSync-Pakete (Telefonbuch im Auto), fest im ubuntu.img
+  kernel/                 EXPERIMENTELLER 4.14.221-Kernel-Patch (auf dem Gerät ungetestet, standardmäßig nicht benutzt)
   out/device_vayu_usrmerge.tar.xz
 ```
 
@@ -767,6 +1000,8 @@ cd vayu-ubuntu-touch-24.04-flashkit
 Das Skript prüft Prüfsummen und Gerät, flasht alles, startet OrangeFox temporär,
 formatiert `/data` als ext4, kopiert `ubuntu.img` und startet neu.
 `./flash.sh --rootfs-only` formatiert nur `/data` neu und kopiert ein neues `ubuntu.img` (z. B. nach einem Neubau).
+`./flash.sh --update` aktualisiert eine bestehende Installation: flasht `boot`/`dtbo` und ersetzt nur `/data/ubuntu.img` –
+Apps, Einstellungen, Kontakte, Nachrichten und WLAN-Passwörter in `/data/user-data` **bleiben erhalten** (Backup trotzdem vorher).
 
 ### 2b. Manuell
 
@@ -825,9 +1060,9 @@ Ablauf:
 3. Halium 11 generic arm64
 4. Droidian-vayu-Image (~2 GB, Prüfsumme geprüft) → `vendor.img`, `vbmeta.img`
 5. OrangeFox R11.3 für vayu (Prüfsumme geprüft) → Recovery-Image
-6. baut `ubuntu.img`, schreibt `flash.sh`, `SHA256SUMS` und diese READMEs
+6. baut die [Fixes](#fixes-zusätzlich-zum-community-port) ein, baut `ubuntu.img`, schreibt `flash.sh`, `SHA256SUMS` und diese READMEs
 
-Danach mit `./flash.sh` (Neuinstallation) oder `./flash.sh --rootfs-only` (nur neues `ubuntu.img`) flashen.
+Danach mit `./flash.sh` (Neuinstallation), `./flash.sh --update` (Daten bleiben) oder `./flash.sh --rootfs-only` (nur neues `ubuntu.img`, löscht Daten) flashen.
 
 ## Fehlerbehebung
 
@@ -877,7 +1112,9 @@ cat > $KIT/flash.sh <<'FLASH'
 # Start with the phone in FASTBOOT mode (power off, then hold Vol- + Power).
 #   ./flash.sh               full install (boot, dtbo, vbmeta, vendor, userdata)
 #   ./flash.sh --rootfs-only only re-format /data and copy ubuntu.img
-# WARNING: wipes all data on the phone.
+#   ./flash.sh --update      update an existing install: flash boot/dtbo and replace
+#                            ubuntu.img, KEEPING apps, settings and personal data
+# WARNING: full install and --rootfs-only wipe all data on the phone.
 set -e
 cd "$(dirname "$0")/images"
 MODE=${1:-full}
@@ -894,7 +1131,11 @@ wait_fastboot
 [ "$(fastboot getvar product 2>&1 | awk '/product:/{print $2}')" = vayu ] || { echo "not a vayu device"; exit 1; }
 [ "$(fastboot getvar unlocked 2>&1 | awk '/unlocked:/{print $2}')" = yes ] || { echo "bootloader is locked"; exit 1; }
 
-if [ "$MODE" != "--rootfs-only" ]; then
+if [ "$MODE" = "--update" ]; then
+  step "Flashing boot, dtbo (bootloader fastboot)"
+  fastboot flash boot boot.img
+  fastboot flash dtbo dtbo.img
+elif [ "$MODE" != "--rootfs-only" ]; then
   step "Flashing boot, dtbo, vbmeta (bootloader fastboot)"
   fastboot flash boot boot.img
   fastboot flash dtbo dtbo.img
@@ -915,10 +1156,16 @@ step "Temporarily booting OrangeFox recovery (not installed)"
 fastboot boot orangefox-R11.3-vayu-recovery.img
 wait_recovery; sleep 5
 
-step "Formatting /data as ext4"
 adb shell 'umount /data 2>/dev/null; umount /sdcard 2>/dev/null; true'
-adb shell 'mke2fs -F -t ext4 /dev/block/by-name/userdata >/dev/null 2>&1 && echo ok'
-adb shell 'mount -t ext4 /dev/block/by-name/userdata /data && df -h /data'
+if [ "$MODE" = "--update" ]; then
+  step "Keeping /data, replacing ubuntu.img only"
+  adb shell 'mount -t ext4 /dev/block/by-name/userdata /data && test -f /data/ubuntu.img && rm -f /data/ubuntu.img && df -h /data' \
+    || { echo "no existing Ubuntu Touch install on /data - use ./flash.sh for a full install"; exit 1; }
+else
+  step "Formatting /data as ext4"
+  adb shell 'mke2fs -F -t ext4 /dev/block/by-name/userdata >/dev/null 2>&1 && echo ok'
+  adb shell 'mount -t ext4 /dev/block/by-name/userdata /data && df -h /data'
+fi
 
 step "Copying ubuntu.img to /data (about 1 minute)"
 adb push ubuntu.img /data/ubuntu.img
