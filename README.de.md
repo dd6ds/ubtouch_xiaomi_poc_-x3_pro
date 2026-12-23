@@ -12,7 +12,7 @@ Inoffizielles Ubuntu-Touch-Image für das Poco X3 Pro (Codename **vayu**), gebau
 | vendor.img / vbmeta.img | Droidian vayu Snapshot 18.11.2024 (MIUI-Vendor mit Linux-Fixes) |
 | Recovery | OrangeFox R11.3 stable für vayu (wird nur temporär gestartet, nie installiert) |
 | Telefonie | `ofono-binder-plugin` + QTI-IMS-Erweiterung statt des Port-Standards `ofono-ril-plugin` (nötig für SMS-Empfang, siehe [Fehlerbehebung](#fehlerbehebung)) |
-| Zusätzliche Fixes | WLAN im Standby, Kamera beim ersten Start, Position der Uhrzeit, Telefonbuch im Auto (siehe [Fixes](#fixes-zusätzlich-zum-community-port)) |
+| Zusätzliche Fixes | WLAN im Standby, Kamera beim ersten Start, Position der Uhrzeit, Kabel-Headset, Telefonbuch im Auto (siehe [Fixes](#fixes-zusätzlich-zum-community-port)) |
 
 ### Fixes zusätzlich zum Community-Port
 
@@ -22,6 +22,7 @@ Inoffizielles Ubuntu-Touch-Image für das Poco X3 Pro (Codename **vayu**), gebau
 | WLAN bricht im gesperrten Zustand ab (etwa alle 5 Minuten) | der Kernel trennt bei jedem Einschlafen, wenn kein WoWLAN eingerichtet ist – `wifi-watchdog` schaltet WoWLAN ein (Aufwachen bei Trennung / Magic Packet / GTK-Rekey-Fehler) |
 | WLAN bleibt nach einem Abbruch aus („no secrets“ bei gesperrtem Telefon) | `wifi-watchdog`-Timer (jede Minute) verbindet das gespeicherte WLAN neu, Energiesparen aus (`zz-wifi-powersave-off.conf`), WLAN-Ländercode `DE` (Treiber-Standard ist CN; anderes Land: `WIFI_COUNTRY=xx ./build-2404.sh`) |
 | Kamera zeigt beim ersten Start nach dem Booten kein Bild (nach erneutem Öffnen schon) | der beim Booten gestartete Kamera-Dienst stürzt beim ersten Öffnen ab (CamX `SensorNode::AcquireDevice`) – `camera-provider-kick.service` ersetzt ihn einmal nach dem Booten |
+| Kabel-Headset (3,5 mm) wird nicht erkannt, Ton bleibt am Lautsprecher | PulseAudio nutzt nur ein Klinken-Eingabegerät und hat `USB_3_5 Jack` (USB-C-Adapter) statt `Headset Jack` erwischt – `/etc/udev/rules.d/70-vayu-headset-jack.rules` blendet es für PulseAudio aus |
 | Uhrzeit in der oberen Leiste von der Displayrundung abgeschnitten | `DisplayCutoutsCollapsed: "0 0 50 60,496 0 88 91,1030 0 50 60"` hält Ecken und Kamera-Loch frei (wie im 26.04-Kit) |
 | Auto-Infotainment kann das Telefonbuch nicht lesen / keine Anrufernamen | utCarSync: `bluez-obexd` mit Lomiri-PBAP-Backend + `lomiri-obex-call-data` (`build/extras/utcarsync/`, in dpkg eingetragen) |
 
@@ -32,7 +33,7 @@ Inoffizielles Ubuntu-Touch-Image für das Poco X3 Pro (Codename **vayu**), gebau
 
 Getestet am 28.10.2026 mit diesem Kit (UT 24.04-2.2 stable) auf einem Poco X3 Pro (Firmware-Basis MIUI 12.5.5 EEA).
 Erneut getestet am 18./21.12.2026 mit 24.04-2.3 (`./flash.sh --update`): OS-Build, SMS-Empfang, Kamera beim ersten Start,
-WLAN bleibt im gesperrten Zustand verbunden, Position der Uhrzeit. Der Telefonbuch-Sync im Auto ist mit diesem Image noch nicht erneut getestet.
+WLAN bleibt im gesperrten Zustand verbunden, Position der Uhrzeit, Kabel-Headset 3,5 mm (23.12.2026). Der Telefonbuch-Sync im Auto ist mit diesem Image noch nicht erneut getestet.
 
 | Funktion | Status |
 |---|---|

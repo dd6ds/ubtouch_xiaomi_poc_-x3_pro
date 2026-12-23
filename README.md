@@ -12,7 +12,7 @@ Unofficial Ubuntu Touch image for the Poco X3 Pro (codename **vayu**), built fro
 | vendor.img / vbmeta.img | Droidian vayu snapshot 2024-11-18 (MIUI vendor with Linux fixes) |
 | Recovery | OrangeFox R11.3 stable for vayu (only booted temporarily, never installed) |
 | Telephony | `ofono-binder-plugin` + QTI IMS extension instead of the port's default `ofono-ril-plugin` (needed to receive SMS, see [Troubleshooting](#troubleshooting)) |
-| Extra fixes | WiFi standby, camera first start, clock position, car phone book (see [Fixes](#fixes-on-top-of-the-community-port)) |
+| Extra fixes | WiFi standby, camera first start, clock position, wired headset, car phone book (see [Fixes](#fixes-on-top-of-the-community-port)) |
 
 ### Fixes on top of the community port
 
@@ -22,6 +22,7 @@ Unofficial Ubuntu Touch image for the Poco X3 Pro (codename **vayu**), built fro
 | WiFi drops while the phone is locked (about every 5 minutes) | the kernel disconnects on every suspend when no WoWLAN is configured – `wifi-watchdog` enables WoWLAN (wake on disconnect / magic packet / GTK rekey failure) |
 | WiFi stays off after a drop ("no secrets" while locked) | `wifi-watchdog` timer (every minute) re-activates the saved WiFi, power save off (`zz-wifi-powersave-off.conf`), WiFi country `DE` (driver default is CN; `WIFI_COUNTRY=xx ./build-2404.sh` for another country) |
 | Camera shows no picture on the first start after boot (works after reopening the app) | the camera provider started during boot crashes on the first open (CamX `SensorNode::AcquireDevice`) – `camera-provider-kick.service` replaces it once after boot |
+| Wired 3.5 mm headset not detected, sound stays on the speaker | PulseAudio uses only one jack input device and picked `USB_3_5 Jack` (USB-C adapter) instead of `Headset Jack` – `/etc/udev/rules.d/70-vayu-headset-jack.rules` hides it from PulseAudio |
 | Clock in the top panel cut off by the rounded corner | `DisplayCutoutsCollapsed: "0 0 50 60,496 0 88 91,1030 0 50 60"` keeps the corners and the punch-hole camera free (same as the 26.04 kit) |
 | Car infotainment cannot read the phone book / show caller names | utCarSync: `bluez-obexd` with Lomiri PBAP backend + `lomiri-obex-call-data` (`build/extras/utcarsync/`, registered in dpkg) |
 
@@ -32,7 +33,7 @@ Unofficial Ubuntu Touch image for the Poco X3 Pro (codename **vayu**), built fro
 
 Tested on 2026-10-28 with this kit (UT 24.04-2.2 stable) on a Poco X3 Pro (MIUI 12.5.5 EEA firmware base).
 Re-tested 2026-12-18/21 with 24.04-2.3 (`./flash.sh --update`): OS build, SMS receive, camera on first start,
-WiFi staying connected while locked, clock position. Car phone book sync is not re-tested with this image yet.
+WiFi staying connected while locked, clock position, wired 3.5 mm headset (2026-12-23). Car phone book sync is not re-tested with this image yet.
 
 | Function | Status |
 |---|---|
