@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       build_kernel:
-        description: "Experimentell, auf dem Gerät ungetestet: Kernel 4.14.221-perf+ selbst bauen (~40 min)"
+        description: "Kernel 4.14.221-perf+ selbst bauen (~40 min; auf dem Gerät getestet 23.12.2026)"
         type: boolean
         default: false
       fresh_port:
@@ -73,7 +73,7 @@ jobs:
       # device_vayu_usrmerge.tar.xz in jedem Release mit abgelegt und hier
       # wiederverwendet, solange fresh_port nicht gesetzt ist.
       # Kernel 4.14.221-perf+ (vayu-Port-Kernel + linux-stable 4.14.191..221) bauen.
-      # Experimentell (auf dem Gerät noch ungetestet): nur wenn build_kernel gesetzt ist.
+      # Nur wenn build_kernel gesetzt ist (sonst wird das Overlay aus dem letzten Release genommen).
       - name: Build kernel 4.14.221-perf+
         if: ${{ inputs.build_kernel }}
         run: |

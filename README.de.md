@@ -7,7 +7,8 @@ Inoffizielles Ubuntu-Touch-Image für das Poco X3 Pro (Codename **vayu**), gebau
 | Teil | Quelle |
 |---|---|
 | Rootfs | UBports **24.04-2.3 stable** (Ubuntu 24.04.5 LTS, 08.12.2026), von system-image.ubports.com |
-| Kernel / boot.img / dtbo.img / Device-Overlay | Community-Port `ubports/porting/community-ports/android11/xiaomi-poco-x3-pro/xiaomi-vayu` (CI-Build 19.10.2026) |
+| Kernel / boot.img | **4.14.221-perf+**: Kernel des Community-Ports (4.14.190-halium) + linux-stable 4.14.191 … 4.14.221 (31 Stable-Updates mit Sicherheitsfixes), gebaut mit `build/kernel/build-kernel.sh` |
+| dtbo.img / Device-Overlay | Community-Port `ubports/porting/community-ports/android11/xiaomi-poco-x3-pro/xiaomi-vayu` (CI-Build 19.10.2026) |
 | Halium | Halium 11 generic arm64 (UBports Jenkins) |
 | vendor.img / vbmeta.img | Droidian vayu Snapshot 18.11.2024 (MIUI-Vendor mit Linux-Fixes) |
 | Recovery | OrangeFox R11.3 stable für vayu (wird nur temporär gestartet, nie installiert) |
@@ -34,6 +35,8 @@ Inoffizielles Ubuntu-Touch-Image für das Poco X3 Pro (Codename **vayu**), gebau
 Getestet am 28.10.2026 mit diesem Kit (UT 24.04-2.2 stable) auf einem Poco X3 Pro (Firmware-Basis MIUI 12.5.5 EEA).
 Erneut getestet am 18./21.12.2026 mit 24.04-2.3 (`./flash.sh --update`): OS-Build, SMS-Empfang, Kamera beim ersten Start,
 WLAN bleibt im gesperrten Zustand verbunden, Position der Uhrzeit, Kabel-Headset 3,5 mm (23.12.2026). Der Telefonbuch-Sync im Auto ist mit diesem Image noch nicht erneut getestet.
+Kernel 4.14.221-perf+ getestet am 23.12.2026: Boot, WLAN + WoWLAN, SMS, Anrufe, Kamera, Ton + Headset, Bluetooth, Laden.
+Ein Merge bis zur letzten 4.14-Version (4.14.336) baut, bootet aber noch nicht – in Arbeit, nicht Teil dieses Kits.
 
 | Funktion | Status |
 |---|---|
@@ -143,7 +146,7 @@ screenshots/              Screenshots vom Gerät
 build/
   build-2404.sh           lädt + baut das komplette Kit, ohne root
   extras/utcarsync/       utCarSync-Pakete (Telefonbuch im Auto), fest im ubuntu.img
-  kernel/                 EXPERIMENTELLER 4.14.221-Kernel-Patch (auf dem Gerät ungetestet, standardmäßig nicht benutzt)
+  kernel/                 Kernel 4.14.221-perf+ = Port-Kernel + linux-stable 4.14.191..221 (Patch + build-kernel.sh)
   out/device_vayu_usrmerge.tar.xz
 ```
 
